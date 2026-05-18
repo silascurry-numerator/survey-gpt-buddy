@@ -1,0 +1,37 @@
+{
+  "name": "knowledge-crawler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently \"tsx src/server.ts\" \"vite --host 0.0.0.0\"",
+    "server": "tsx src/server.ts",
+    "client": "vite --host 0.0.0.0",
+    "start": "tsx src/server.ts",
+    "refresh": "tsx scripts/refresh-help-center.ts",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "archiver": "^8.0.0",
+    "cheerio": "latest",
+    "concurrently": "latest",
+    "dotenv": "latest",
+    "express": "latest",
+    "lucide-react": "^1.16.0",
+    "react": "latest",
+    "react-dom": "latest",
+    "tsx": "latest",
+    "turndown": "latest",
+    "typescript": "latest",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "@types/archiver": "^7.0.0",
+    "@types/express": "latest",
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "@types/turndown": "latest"
+  }
+}
