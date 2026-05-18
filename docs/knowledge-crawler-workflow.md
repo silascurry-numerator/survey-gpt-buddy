@@ -1,6 +1,6 @@
 # Knowledge Crawler Workflow
 
-This document explains how Knowledge Crawler is intended to work, where the access checks happen, what gets stored locally, and the current MVP limits.
+This document explains how Knowledge Crawler is intended to work, where the access checks happen, what gets written locally, and the current MVP limits.
 
 ## Primary Use Case
 
@@ -49,17 +49,16 @@ flowchart TB
   subgraph LocalData["Local data folder"]
     articleJson["data/articles/*.json"]
     indexJson["data/articles-index.json"]
-    exports["data/exports/*"]
   end
 
   subgraph External["External systems"]
-    insights["Numerator Insights login"]
+    insights["Numerator Insights homepage"]
     helpCenter["Insights Help Center"]
     customGpt["Custom GPT knowledge upload"]
   end
 
   react --> Api
-  accessCheck --> helpCenter
+  accessCheck --> insights
   indexAgain --> refreshScript
   refreshScript --> helpCenter
   refreshScript --> cheerio
@@ -67,38 +66,37 @@ flowchart TB
   nextData --> turndown
   turndown --> articleJson
   articleJson --> indexJson
-  exportZip --> exports
-  exports --> customGpt
-  insights -. "Browser/session prerequisite" .-> helpCenter
+  indexJson --> exportZip
+  exportZip --> customGpt
+  insights -. "Access prerequisite" .-> react
 ```
 
 ## Access Flow
 
-The app is intentionally locked before showing local article data. This is a precaution so a stale local export is not exposed unless the protected Verified Voices collection is currently visible.
+The app is intentionally locked before showing local article data. This is a precaution so local indexed content is not exposed unless the Numerator Insights homepage crawl succeeds.
 
 ```mermaid
 sequenceDiagram
   participant U as User
   participant UI as React UI
   participant API as Express API
-  participant HC as Insights Help Center
+  participant NI as Numerator Insights
 
   U->>UI: Open localhost app
   UI->>API: GET /api/access-status
   API-->>UI: Locked unless access pass is active
   UI-->>U: Show access page
-  U->>HC: Sign in to Numerator Insights
+  U->>NI: Sign in and open dashboard homepage
   U->>UI: Click Retry access check
-  UI->>API: GET /api/access-check?collectionUrl=...
-  API->>HC: Fetch collection page
-  HC-->>API: HTML with script#__NEXT_DATA__
-  API->>API: Parse props.pageProps.collection
-  API->>API: Require at least 34 article summaries
-  alt Protected collection found
+  UI->>API: GET /api/access-check
+  API->>NI: Fetch /dashboard/homepage
+  NI-->>API: HTML response
+  API->>API: Check status, final URL, title, and body text
+  alt Dashboard response without login signals
     API-->>UI: Access passed, expires in 30 minutes
-    UI->>API: Load articles and exports
+    UI->>API: Load articles
     UI-->>U: Show dashboard
-  else Limited or unauthorized page
+  else Login, sign-in, SSO, auth, or bad status
     API-->>UI: Access failed
     UI-->>U: Keep locked page visible
   end
@@ -128,8 +126,10 @@ flowchart TD
   more -- "No" --> saveIndex["Save data/articles-index.json"]
   saveIndex --> compare["Compare fingerprint with previous index"]
   compare --> changed{"Content changed?"}
-  changed -- "Yes" --> snapshot["Save new data/exports snapshot"]
-  changed -- "No" --> existing["Keep existing export"]
+  changed -- "Yes" --> changedMsg["Report changes detected"]
+  changed -- "No" --> unchangedMsg["Report no changes detected"]
+  changedMsg --> download["Generate ZIP on demand"]
+  unchangedMsg --> download
 ```
 
 ## Data Model
@@ -157,12 +157,11 @@ classDiagram
     string collectionUrl
     string collectionName
     string crawledAt
-    string sourceAccess
     number count
     Article[] articles
   }
 
-  class ExportSnapshot {
+  class DownloadPackage {
     string articles-index.json
     string knowledge-base.md
     string article-sources.csv
@@ -170,7 +169,7 @@ classDiagram
   }
 
   ArticlesIndex "1" --> "*" Article
-  ExportSnapshot --> ArticlesIndex
+  DownloadPackage --> ArticlesIndex
 ```
 
 ## Export Package
@@ -198,7 +197,7 @@ journey
   section Index
     Refresh selected scope: 3: User
     Crawler extracts article blocks: 5: System
-    Local JSON index is saved: 5: System
+    Local JSON index is updated: 5: System
   section Validate
     Search for known survey terms: 4: User
     Review snippets and source links: 4: User
@@ -214,7 +213,7 @@ mindmap
   root((MVP Limits))
     Access
       Server fetch may not inherit browser cookies
-      HELP_CENTER_COOKIE may be needed locally
+      Insights access crawl may require an approved local session path
       Access pass expires after 30 minutes
       No enterprise SSO integration
     Search
@@ -226,7 +225,7 @@ mindmap
       Local JSON only
       No database
       No multi-user library
-      Export snapshots are local files
+      No saved snapshot library
     Crawling
       Depends on Intercom Next.js data shape
       Protected pages can return limited public content
@@ -243,9 +242,8 @@ mindmap
 
 - Do not commit browser session data, cookies, or credentials.
 - Generated protected article content is ignored by git through `.gitignore`.
-- Treat `HELP_CENTER_COOKIE` as temporary local shell input only.
-- Keep source URLs in every export so Custom GPT answers can be traced back to Help Center articles.
-- If the access check finds fewer than the expected protected article count, keep the app locked.
+- Keep source URLs in every downloaded package so Custom GPT answers can be traced back to Help Center articles.
+- If the Insights homepage access check sees login or sign-in content, keep the app locked.
 
 ## Configuration
 
@@ -253,9 +251,9 @@ mindmap
 | --- | --- | --- |
 | `PORT` | `3001` | Express API port |
 | `ACCESS_CHECK_TTL_MINUTES` | `30` | Minutes before protected access must be checked again |
-| `EXPECTED_PROTECTED_ARTICLE_COUNT` | `34` | Minimum article count required to treat the collection as protected and usable |
-| `HELP_CENTER_COOKIE` | empty | Optional temporary local cookie header for protected Help Center fetches |
-| `INTERCOM_COOKIE` | empty | Alternate name for the same temporary cookie header |
+| `INSIGHTS_ACCESS_CHECK_URL` | Numerator Insights dashboard homepage | URL crawled by `/api/access-check` |
+| `INSIGHTS_COOKIE` | empty | Optional temporary local cookie header for the Insights access crawl |
+| `NUMERATOR_INSIGHTS_COOKIE` | empty | Alternate name for the same temporary cookie header |
 | `COLLECTION_URL` | Verified Voices Survey URL | Collection URL used by `npm run refresh` |
 
 ## Decision Summary
@@ -264,8 +262,8 @@ mindmap
 flowchart TD
   question{"Why this design?"}
   question --> local["Local-first: no database and no hosted secrets"]
-  question --> protected["Protected check: avoid exposing local data when Help Center access is not verified"]
-  question --> sourceLinked["Source-linked exports: preserve article URLs for auditability"]
+  question --> protected["Protected check: avoid exposing local data when Insights access is not verified"]
+  question --> sourceLinked["Source-linked downloads: preserve article URLs for auditability"]
   question --> simpleSearch["Keyword search: enough for validation before Custom GPT upload"]
   local --> future["Future: hosted auth, database, embeddings, scheduled crawls"]
   protected --> future

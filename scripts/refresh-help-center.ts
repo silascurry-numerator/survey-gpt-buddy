@@ -479,7 +479,6 @@ async function main() {
         collectionUrl: COLLECTION_URL,
         collectionName,
         crawledAt,
-        sourceAccess: "fetch",
         count: crawledArticles.length,
         articles: crawledArticles
       },

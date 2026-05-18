@@ -1,6 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
-  Archive,
   AlertTriangle,
   CheckCircle2,
   Download,
@@ -10,7 +9,6 @@ import {
   Globe2,
   HelpCircle,
   Layers3,
-  Library,
   Link,
   Loader2,
   RotateCw,
@@ -38,19 +36,7 @@ type ArticlesResponse = {
   collectionName: string;
   crawledAt: string;
   count: number;
-  sourceAccess?: string;
   articles: ArticleMetadata[];
-};
-
-type ExportEntry = {
-  id: string;
-  label: string;
-  collectionName: string;
-  collectionUrl: string;
-  sourceAccess: string;
-  articleCount: number;
-  createdAt: string;
-  downloadUrl: string;
 };
 
 type SearchResult = {
@@ -85,7 +71,6 @@ type AccessStatus = {
   articleCount: number;
   contentReadyCount?: number;
   missingContentCount?: number;
-  sourceAccess?: string;
   message: string;
 };
 
@@ -93,15 +78,15 @@ type AccessCheckResponse = {
   ok: boolean;
   authorized: boolean;
   canCrawl: boolean;
-  collectionUrl: string;
+  insightsUrl?: string;
+  finalUrl?: string;
   testedAt: string;
   status?: number;
-  hasNextData?: boolean;
-  hasCollection?: boolean;
+  loginPage?: boolean;
+  title?: string;
   articleCount: number;
   collectionName?: string;
   accessExpiresAt?: string;
-  expectedProtectedArticleCount?: number;
   message: string;
 };
 
@@ -146,10 +131,24 @@ function formatDate(value: string): string {
   }).format(date);
 }
 
+async function readApiJson<T>(response: Response, fallbackMessage: string): Promise<T> {
+  const contentType = response.headers.get("content-type") || "";
+  const raw = await response.text();
+
+  if (!contentType.includes("application/json")) {
+    throw new Error(raw.trim() ? `${fallbackMessage}: ${raw.slice(0, 180)}` : fallbackMessage);
+  }
+
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(fallbackMessage);
+  }
+}
+
 function App() {
   const [accessStatus, setAccessStatus] = useState<AccessStatus | null>(null);
   const [articlesInfo, setArticlesInfo] = useState<ArticlesResponse | null>(null);
-  const [exports, setExports] = useState<ExportEntry[]>([]);
   const [scopeUrl, setScopeUrl] = useState(defaultVerifiedVoicesUrl);
   const [selectedScope, setSelectedScope] = useState(defaultVerifiedVoicesUrl);
   const [query, setQuery] = useState("");
@@ -158,7 +157,6 @@ function App() {
   const [hasSearched, setHasSearched] = useState(false);
   const [isLoadingAccessStatus, setIsLoadingAccessStatus] = useState(true);
   const [isLoadingArticles, setIsLoadingArticles] = useState(true);
-  const [isLoadingExports, setIsLoadingExports] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
   const [isIndexing, setIsIndexing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
@@ -177,7 +175,6 @@ function App() {
       message
     });
     setArticlesInfo(null);
-    setExports([]);
     setResults([]);
     setHasSearched(false);
   }
@@ -186,7 +183,7 @@ function App() {
     setIsLoadingAccessStatus(true);
     try {
       const response = await fetch("/api/access-status");
-      const payload = (await response.json()) as AccessStatus;
+      const payload = await readApiJson<AccessStatus>(response, "Unable to read access status.");
       setAccessStatus(payload);
       return payload;
     } catch {
@@ -208,7 +205,7 @@ function App() {
     setIsLoadingArticles(true);
     try {
       const response = await fetch("/api/articles");
-      const payload = await response.json();
+      const payload = await readApiJson<ArticlesResponse & { error?: string }>(response, "Unable to load articles.");
       if (!response.ok) throw new Error(payload.error || "Unable to load articles.");
       setArticlesInfo(payload);
       setScopeUrl(payload.collectionUrl || defaultVerifiedVoicesUrl);
@@ -223,30 +220,14 @@ function App() {
     }
   }
 
-  async function loadExports() {
-    setIsLoadingExports(true);
-    try {
-      const response = await fetch("/api/exports");
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Unable to load export library.");
-      setExports(payload.exports || []);
-    } catch (loadError) {
-      const message = loadError instanceof Error ? loadError.message : "Unable to load export library.";
-      if (message.toLowerCase().includes("access check")) lockApp(message);
-      else setError(message);
-    } finally {
-      setIsLoadingExports(false);
-    }
-  }
-
-  async function runAccessCheck(targetUrl = scopeUrl): Promise<AccessCheckResponse | null> {
+  async function runAccessCheck(): Promise<AccessCheckResponse | null> {
     setIsTestingAccess(true);
     setActionMessage("");
     setAccessCheck(null);
 
     try {
-      const response = await fetch(`/api/access-check?collectionUrl=${encodeURIComponent(targetUrl.trim() || defaultVerifiedVoicesUrl)}`);
-      const payload = (await response.json()) as AccessCheckResponse;
+      const response = await fetch("/api/access-check");
+      const payload = await readApiJson<AccessCheckResponse>(response, "Access check failed.");
       setAccessCheck(payload);
       if (payload.ok) {
         setActionMessage(payload.message);
@@ -269,7 +250,7 @@ function App() {
         ok: false,
         authorized: false,
         canCrawl: false,
-        collectionUrl: targetUrl,
+        insightsUrl: "https://insights.numerator.com/dashboard/homepage",
         testedAt: new Date().toISOString(),
         articleCount: 0,
         message: checkError instanceof Error ? checkError.message : "Access check failed."
@@ -283,9 +264,9 @@ function App() {
   }
 
   async function unlockWithAccessCheck() {
-    const result = await runAccessCheck(defaultVerifiedVoicesUrl);
+    const result = await runAccessCheck();
     if (result?.ok) {
-      await Promise.all([loadArticles(), loadExports()]);
+      await loadArticles();
     }
   }
 
@@ -296,11 +277,10 @@ function App() {
 
       if (!canUseApp) {
         setIsLoadingArticles(false);
-        setIsLoadingExports(false);
         return;
       }
 
-      await Promise.all([loadArticles(), loadExports()]);
+      await loadArticles();
     }
 
     void bootstrap();
@@ -316,11 +296,7 @@ function App() {
       hasLocalIndex: true,
       collectionName: articlesInfo.collectionName,
       articleCount: articlesInfo.count,
-      sourceAccess: articlesInfo.sourceAccess ?? "local-json",
-      message:
-        articlesInfo.sourceAccess === "authenticated-browser"
-          ? "Authenticated browser export is loaded locally."
-          : "Local article index is available."
+      message: "Local article index is available."
     });
   }, [articlesInfo]);
 
@@ -328,13 +304,15 @@ function App() {
     if (!accessStatus?.canUseApp) return;
 
     const interval = window.setInterval(() => {
-      void runAccessCheck(scopeUrl);
+      void runAccessCheck();
     }, 30 * 60 * 1000);
 
     return () => window.clearInterval(interval);
-  }, [accessStatus?.canUseApp, scopeUrl]);
+  }, [accessStatus?.canUseApp]);
 
   const lastCrawlDate = useMemo(() => formatDate(articlesInfo?.crawledAt ?? ""), [articlesInfo]);
+  const articleCountDisplay = articlesInfo ? String(articlesInfo.count) : "";
+  const lastIndexedDisplay = articlesInfo ? lastCrawlDate : "";
   function handleScopeChange(nextUrl: string) {
     setSelectedScope(nextUrl);
     if (nextUrl) setScopeUrl(nextUrl);
@@ -352,7 +330,7 @@ function App() {
 
     try {
       const response = await fetch(`/api/search?q=${encodeURIComponent(cleanQuery)}`);
-      const payload = (await response.json()) as SearchResponse & { error?: string };
+      const payload = await readApiJson<SearchResponse & { error?: string }>(response, "Search failed.");
       if (!response.ok) throw new Error(payload.error || "Search failed.");
       setResults(payload.results);
     } catch (searchError) {
@@ -379,7 +357,7 @@ function App() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ collectionUrl: scopeUrl.trim() })
       });
-      const payload = (await response.json()) as IndexAgainResponse & { error?: string };
+      const payload = await readApiJson<IndexAgainResponse & { error?: string }>(response, "Indexing failed.");
       if (!response.ok) throw new Error(payload.message || payload.error || "Indexing failed.");
       setActionMessage(payload.message || "Indexing completed.");
       const status = await loadAccessStatus();
@@ -388,7 +366,6 @@ function App() {
         return;
       }
       await loadArticles();
-      await loadExports();
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Indexing failed.");
     } finally {
@@ -404,7 +381,7 @@ function App() {
     try {
       const response = await fetch(path);
       if (!response.ok) {
-        const payload = await response.json().catch(() => ({ error: "Download failed." }));
+        const payload = await readApiJson<{ error?: string }>(response, "Download failed.").catch(() => ({ error: "Download failed." }));
         throw new Error(payload.error || "Download failed.");
       }
       const blob = await response.blob();
@@ -424,10 +401,12 @@ function App() {
   }
 
   const canUseApp = Boolean(accessStatus?.canUseApp && accessStatus?.hasVerifiedAccess);
+  const hasActiveIndex = Boolean(articlesInfo && articlesInfo.count > 0);
   const blockedMessage =
     accessCheck?.message ||
     accessStatus?.message ||
-    "Retry the access check after signing in to Numerator Insights. Protected access expires after 30 minutes.";
+    "Retry the Insights crawl after signing in to Numerator Insights. Protected access expires after 30 minutes.";
+  const showBlockedMessage = Boolean(accessCheck || accessStatus?.message?.startsWith("Unable"));
 
   if (isLoadingAccessStatus) {
     return (
@@ -440,7 +419,7 @@ function App() {
           />
           <Loader2 className="spin" size={26} />
           <h1>Checking local access</h1>
-          <p>Knowledge Crawler is checking for a usable local Insights Help Center export before loading the app.</p>
+          <p>Knowledge Crawler is crawling the Numerator Insights homepage before loading the app.</p>
         </section>
       </main>
     );
@@ -455,47 +434,21 @@ function App() {
             src="https://downloads.intercomcdn.com/i/o/u4afd916/748014/2f70a637ade43ce0faa074216378/43278c1af1a9fd38efc2fa13e645479b.png"
             alt="Numerator"
           />
-          <div className="blocked-heading">
-            <AlertTriangle size={22} />
-            <span>Access required</span>
-          </div>
-          <h1>Knowledge Crawler is locked</h1>
+          <h1>Sign in to Numerator Insights</h1>
           <p>
-            The dashboard and API data routes stay blocked until a usable local Insights Help Center export exists.
-            Sign in to Numerator Insights in this same browser window, then refresh the local knowledge files.
+            In order for Knowledge Crawler to work, you need to be signed into Numerator Insights in this same
+            browser window.
           </p>
-          <p className="precaution-copy">
-            As a precaution, Knowledge Crawler checks that the protected Verified Voices collection is visible before
-            showing saved article content or enabling downloads.
-          </p>
-          <div className="blocked-steps">
-            <article>
-              <strong>1. Sign in</strong>
-              <span>Visit insights.numerator.com and complete Numerator login in this same browser window.</span>
-            </article>
-            <article>
-              <strong>2. Confirm Help Center access</strong>
-              <span>Open the Verified Voices collection and make sure article content loads instead of a permissions page.</span>
-            </article>
-            <article>
-              <strong>3. Retry access check</strong>
-              <span>Return here and click Retry access check to unlock the dashboard.</span>
-            </article>
-          </div>
-          <div className="error-state compact">
-            <AlertTriangle size={18} />
-            {blockedMessage}
-          </div>
-          {accessCheck ? (
-            <div className={accessCheck.ok ? "success-state compact" : "error-state compact"}>
-              {accessCheck.ok ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
-              {accessCheck.message}
+          {showBlockedMessage ? (
+            <div className={accessCheck?.ok ? "success-state compact" : "error-state compact"}>
+              {accessCheck?.ok ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
+              {blockedMessage}
             </div>
           ) : null}
           <div className="blocked-actions">
-            <a className="primary-action" href="https://insights.numerator.com/" target="_blank" rel="noreferrer">
+            <a className="primary-action" href="https://insights.numerator.com/dashboard/homepage" target="_blank" rel="noreferrer">
               <ExternalLink size={18} />
-              Open Numerator Insights
+              Sign in to Insights
             </a>
             <button
               type="button"
@@ -504,7 +457,7 @@ function App() {
               disabled={isTestingAccess}
             >
               {isTestingAccess ? <Loader2 className="spin" size={18} /> : <RotateCw size={18} />}
-              {isTestingAccess ? "Checking" : "Retry access check"}
+              {isTestingAccess ? "Checking" : "Recheck access"}
             </button>
           </div>
         </section>
@@ -523,12 +476,10 @@ function App() {
                 src="https://downloads.intercomcdn.com/i/o/u4afd916/748014/2f70a637ade43ce0faa074216378/43278c1af1a9fd38efc2fa13e645479b.png"
                 alt="Numerator"
               />
-              <p className="eyebrow">Knowledge indexer</p>
             </div>
             <h1>Knowledge Crawler</h1>
             <p className="subtitle">
-              Crawl scoped Insights Help Center content, store versioned knowledge exports, and package source-linked
-              files for Custom GPT knowledge.
+              Crawl scoped Insights Help Center content and package source-linked files for Custom GPT knowledge.
             </p>
           </div>
         </div>
@@ -542,15 +493,15 @@ function App() {
               Current index
             </p>
             <h2>{isLoadingArticles ? "Loading active knowledge base..." : articlesInfo?.collectionName ?? "No index loaded"}</h2>
-            <span>{articlesInfo ? "Ready to save, validate, or export for Custom GPT knowledge." : "Choose a scope and refresh to create a local index."}</span>
+            <span>{articlesInfo ? "Ready to validate or download for Custom GPT knowledge." : "Choose a scope and refresh to create a local index."}</span>
           </div>
           <div className="current-index-stats">
             <div>
-              <strong>{articlesInfo?.count ?? 0}</strong>
+              <strong>{articleCountDisplay}</strong>
               <span>articles</span>
             </div>
             <div>
-              <strong>{lastCrawlDate}</strong>
+              <strong>{lastIndexedDisplay}</strong>
               <span>last indexed</span>
             </div>
           </div>
@@ -582,29 +533,29 @@ function App() {
                 <HelpCircle size={15} />
                 Permissions help
               </p>
-              <h2>Sign in to Numerator Insights in this same browser window</h2>
+              <h2>Sign in to Numerator Insights, then retry the homepage crawl</h2>
               <p>
-                Some Help Center collections, including Verified Voices Survey, are protected by Numerator
-                authentication. The crawler can only see those pages when this in-app browser profile has an active
-                Numerator Insights session.
+                The lock checks whether a crawl of the Numerator Insights homepage returns the real dashboard or a
+                login page. If the crawl sees login or sign-in text, Knowledge Crawler keeps local article data and
+                downloads blocked.
               </p>
             </div>
-            <a className="primary-action" href="https://insights.numerator.com/" target="_blank" rel="noreferrer">
+            <a className="primary-action" href="https://insights.numerator.com/dashboard/homepage" target="_blank" rel="noreferrer">
               <ExternalLink size={18} />
               Open Numerator Insights
             </a>
             <div className="tips-grid">
               <article>
                 <strong>1. Log in first</strong>
-                <span>Visit insights.numerator.com and complete sign-in before refreshing protected help content.</span>
+                <span>Open the Insights homepage and complete sign-in before retrying the access check.</span>
               </article>
               <article>
-                <strong>2. Use the same window</strong>
-                <span>The help center checks browser session cookies. Shell fetches and separate browsers do not inherit them.</span>
+                <strong>2. Check the page</strong>
+                <span>The access check fails closed when the homepage crawl returns login, sign-in, SSO, or auth text.</span>
               </article>
               <article>
-                <strong>3. Reopen the collection</strong>
-                <span>After login, open the Verified Voices collection and confirm it shows 34 articles, not a sign-in message.</span>
+                <strong>3. Retry here</strong>
+                <span>Return to Knowledge Crawler and use Recheck access to run the Insights crawl again.</span>
               </article>
             </div>
           </div>
@@ -625,15 +576,15 @@ function App() {
           </article>
           <article className="workflow-card">
             <span className="step-number">3</span>
-            <Archive size={20} />
-            <strong>Save only changes</strong>
-            <p>Create a new library snapshot only when the indexed content changes.</p>
+            <CheckCircle2 size={20} />
+            <strong>Review changes</strong>
+            <p>Compare the latest crawl against the current index without creating a snapshot library.</p>
           </article>
           <article className="workflow-card">
             <span className="step-number">4</span>
             <Download size={20} />
             <strong>Export ZIP</strong>
-            <p>Download the current or saved knowledge package for Custom GPT setup.</p>
+            <p>Download the current knowledge package for Custom GPT setup.</p>
           </article>
         </section>
 
@@ -682,7 +633,7 @@ function App() {
             <div className="card-heading">
               <div>
                 <p className="section-kicker">
-                  <Archive size={15} />
+                  <FileArchive size={15} />
                   Knowledge package
                 </p>
                 <h2>Index actions</h2>
@@ -692,10 +643,10 @@ function App() {
               <div className="source-copy">
                 <strong>
                   <FileArchive size={20} />
-                  GPT-ready export files
+                  GPT-ready download files
                 </strong>
                 <span>
-                  Exports include article JSON, a combined Markdown knowledge file, and a CSV of source article links.
+                  The ZIP includes article JSON, a combined Markdown knowledge file, and a CSV of source article links.
                 </span>
               </div>
             </div>
@@ -711,7 +662,7 @@ function App() {
                 disabled={isDownloading}
               >
                 {isDownloading ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
-                Download existing ZIP
+                Download ZIP
               </button>
             </div>
           </article>
@@ -736,47 +687,6 @@ function App() {
           </div>
         ) : null}
 
-        <section className="library-section">
-          <div className="results-heading">
-            <div>
-              <p className="section-kicker">
-                <Library size={15} />
-                Export library
-              </p>
-              <h2>Saved knowledge snapshots</h2>
-            </div>
-            <span>{isLoadingExports ? "Loading..." : `${exports.length} exports`}</span>
-          </div>
-          {exports.length === 0 ? (
-            <div className="empty-state">
-              Save the current index to create a reusable ZIP snapshot for Custom GPT knowledge uploads.
-            </div>
-          ) : (
-            <div className="export-list">
-              {exports.map((entry) => (
-                <article className="export-card" key={entry.id}>
-                  <div>
-                    <strong>{entry.label}</strong>
-                    <span>{entry.collectionName}</span>
-                    <small>
-                      {entry.articleCount} articles • {formatDate(entry.createdAt)}
-                    </small>
-                  </div>
-                  <button
-                    type="button"
-                    className="secondary-action"
-                    onClick={() => handleDownload(entry.downloadUrl, `${entry.id}.zip`)}
-                    disabled={isDownloading}
-                  >
-                    {isDownloading ? <Loader2 className="spin" size={16} /> : <Download size={16} />}
-                    ZIP
-                  </button>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-
         <section className="search-validation">
           <div className="results-heading">
             <div>
@@ -784,7 +694,7 @@ function App() {
                 <Search size={15} />
                 Validate current knowledge
               </p>
-              <h2>{hasSearched ? `Results for "${lastQuery}"` : "Search the active index"}</h2>
+              <h2>{!hasActiveIndex ? "Index required before search" : hasSearched ? `Results for "${lastQuery}"` : "Search the active index"}</h2>
             </div>
             {hasSearched ? <span>{results.length} matches</span> : null}
           </div>
@@ -795,9 +705,10 @@ function App() {
                 id="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                disabled={!hasActiveIndex}
                 placeholder="Try launch, question logic, survey report..."
               />
-              <button type="submit" disabled={isSearching || !query.trim()}>
+              <button type="submit" disabled={!hasActiveIndex || isSearching || !query.trim()}>
                 {isSearching ? <Loader2 className="spin" size={18} /> : <Search size={18} />}
                 {isSearching ? "Searching" : "Search"}
               </button>
@@ -805,13 +716,15 @@ function App() {
           </form>
           <div className="query-shortcuts">
             {validationQueries.map((item) => (
-              <button key={item} type="button" onClick={() => runSearch(item)}>
+              <button key={item} type="button" onClick={() => runSearch(item)} disabled={!hasActiveIndex}>
                 <Sparkles size={16} />
                 {item}
               </button>
             ))}
           </div>
-          {!hasSearched && !error ? (
+          {!hasActiveIndex ? (
+            <div className="empty-state">You need to index again before searching the active index.</div>
+          ) : !hasSearched && !error ? (
             <div className="empty-state">Run a quick query to confirm the active knowledge base contains the expected content.</div>
           ) : null}
           <div className="results-list">
@@ -838,7 +751,7 @@ function App() {
 
       <footer>
         <Layers3 size={16} />
-        Knowledge exports preserve source article links for Custom GPT upload prep.
+        Downloaded knowledge packages preserve source article links for Custom GPT upload prep.
       </footer>
     </main>
   );

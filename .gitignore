@@ -9,6 +9,5 @@ yarn-error.log*
 pnpm-debug.log*
 data/articles/*.json
 data/articles-index.json
-data/exports/
 !.gitkeep
 !data/articles/.gitkeep

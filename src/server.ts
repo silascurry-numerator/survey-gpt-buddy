@@ -21,11 +21,9 @@ const { ZipArchive } = (await import("archiver")) as unknown as {
 const rootDir = path.resolve(__dirname, "..");
 const dataIndexPath = path.join(rootDir, "data", "articles-index.json");
 const articlesDir = path.join(rootDir, "data", "articles");
-const exportsDir = path.join(rootDir, "data", "exports");
-const exportsManifestPath = path.join(exportsDir, "manifest.json");
 const distDir = path.join(rootDir, "dist");
-const defaultCollectionUrl = "https://help.numerator.com/en/collections/3625626-verified-voices-survey";
-const expectedProtectedArticleCount = Number(process.env.EXPECTED_PROTECTED_ARTICLE_COUNT ?? 34);
+const insightsAccessUrl =
+  process.env.INSIGHTS_ACCESS_CHECK_URL ?? "https://insights.numerator.com/dashboard/homepage";
 const accessCheckTtlMs = Number(process.env.ACCESS_CHECK_TTL_MINUTES ?? 30) * 60 * 1000;
 const crawlTestHeaders = {
   accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -44,8 +42,6 @@ let lastAccessCheck:
       message: string;
     }
   | null = null;
-
-type UnknownRecord = Record<string, unknown>;
 
 type Article = {
   id: string;
@@ -67,22 +63,10 @@ type ArticlesIndex = {
   collectionName: string;
   crawledAt: string;
   count: number;
-  sourceAccess?: string;
   articles: Article[];
 };
 
 type ArticleMetadata = Omit<Article, "markdown" | "text">;
-
-type ExportEntry = {
-  id: string;
-  label: string;
-  collectionName: string;
-  collectionUrl: string;
-  sourceAccess: string;
-  articleCount: number;
-  createdAt: string;
-  downloadUrl: string;
-};
 
 const app = express();
 const port = Number(process.env.PORT ?? 3001);
@@ -133,29 +117,6 @@ function setVerifiedAccess(result: { ok: boolean; articleCount: number; message:
   };
 }
 
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function getString(record: UnknownRecord | undefined, keys: string[]): string {
-  if (!record) return "";
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-    if (typeof value === "number") return String(value);
-  }
-  return "";
-}
-
-function getArray(record: UnknownRecord | undefined, keys: string[]): unknown[] {
-  if (!record) return [];
-  for (const key of keys) {
-    const value = record[key];
-    if (Array.isArray(value)) return value;
-  }
-  return [];
-}
-
 async function readArticlesIndex(): Promise<ArticlesIndex> {
   try {
     const raw = await fs.readFile(dataIndexPath, "utf8");
@@ -163,102 +124,66 @@ async function readArticlesIndex(): Promise<ArticlesIndex> {
   } catch (error) {
     const message =
       error instanceof Error && "code" in error && error.code === "ENOENT"
-      ? "Article index is missing. Run npm run refresh in Shell to crawl the help center first. If the help center requires sign-in, export from an authenticated browser session; API fetches do not inherit browser login state."
+      ? "Article index is missing. Run npm run refresh in Shell to crawl the help center first, then retry the Numerator Insights access check."
         : "Article index could not be read. Run npm run refresh to regenerate it.";
     throw Object.assign(new Error(message), { statusCode: 503 });
   }
 }
 
-async function testCollectionAccess(collectionUrl: string) {
-  const helpCenterCookie = process.env.HELP_CENTER_COOKIE ?? process.env.INTERCOM_COOKIE ?? "";
-  const response = await fetch(collectionUrl, {
+function looksLikeLoginPage(responseUrl: string, title: string, bodyText: string): boolean {
+  const combined = `${responseUrl}\n${title}\n${bodyText.slice(0, 8000)}`.toLowerCase();
+  const loginSignals = [
+    "login",
+    "log in",
+    "sign in",
+    "signin",
+    "single sign-on",
+    "sso",
+    "okta",
+    "saml",
+    "auth0",
+    "/login",
+    "/signin",
+    "/sign-in"
+  ];
+
+  return loginSignals.some((signal) => combined.includes(signal));
+}
+
+async function testInsightsAccess(targetUrl = insightsAccessUrl) {
+  const insightsCookie =
+    process.env.INSIGHTS_COOKIE ?? process.env.NUMERATOR_INSIGHTS_COOKIE ?? "";
+  const response = await fetch(targetUrl, {
     headers: {
       ...crawlTestHeaders,
-      ...(helpCenterCookie ? { cookie: helpCenterCookie } : {})
+      ...(insightsCookie ? { cookie: insightsCookie } : {})
     }
   });
   const html = await response.text();
   const $ = cheerio.load(html);
-  const rawNextData = $("script#__NEXT_DATA__").text();
-
-  if (!rawNextData) {
-    return {
-      ok: false,
-      authorized: false,
-      canCrawl: false,
-      status: response.status,
-      hasNextData: false,
-      hasCollection: false,
-      articleCount: 0,
-      message:
-        "The access check could not find script#__NEXT_DATA__. This usually means the Help Center returned a sign-in, permissions, or unexpected page."
-    };
-  }
-
-  let nextData: UnknownRecord;
-  try {
-    const parsed = JSON.parse(rawNextData);
-    if (!isRecord(parsed)) throw new Error("Next data was not an object.");
-    nextData = parsed;
-  } catch (error) {
-    return {
-      ok: false,
-      authorized: false,
-      canCrawl: false,
-      status: response.status,
-      hasNextData: true,
-      hasCollection: false,
-      articleCount: 0,
-      message: `The access check found __NEXT_DATA__, but could not parse it: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    };
-  }
-
-  const props = isRecord(nextData.props) ? nextData.props : undefined;
-  const pageProps = isRecord(props?.pageProps) ? props.pageProps : undefined;
-  const page = getString(nextData, ["page"]);
-  const collection = isRecord(pageProps?.collection) ? pageProps.collection : undefined;
-
-  if (page === "/not-authorized" || !collection) {
-    return {
-      ok: false,
-      authorized: false,
-      canCrawl: false,
-      status: response.status,
-      hasNextData: true,
-      hasCollection: false,
-      articleCount: 0,
-      page,
-      message:
-        "The access check reached the Help Center, but collection metadata was not available. Sign in to Numerator Insights in this same browser window, then use the authenticated browser/session export flow."
-    };
-  }
-
-  let articleCount = getArray(collection, ["articleSummaries", "article_summaries", "articles"]).length;
-  for (const subcollection of getArray(collection, ["subcollections", "sections"])) {
-    if (isRecord(subcollection)) {
-      articleCount += getArray(subcollection, ["articleSummaries", "article_summaries", "articles"]).length;
-    }
-  }
-
-  const collectionName = getString(collection, ["name", "title"]) || "Insights Help Center collection";
-
-  const hasProtectedScope = articleCount >= expectedProtectedArticleCount;
+  const title = $("title").first().text().replace(/\s+/g, " ").trim();
+  const bodyText = $("body").text().replace(/\s+/g, " ").trim();
+  const finalUrl = response.url || targetUrl;
+  const statusAllowsAccess = response.status >= 200 && response.status < 400;
+  const loginPage = looksLikeLoginPage(finalUrl, title, bodyText);
+  const ok = statusAllowsAccess && !loginPage;
 
   return {
-    ok: hasProtectedScope,
-    authorized: hasProtectedScope,
-    canCrawl: hasProtectedScope,
+    ok,
+    authorized: ok,
+    canCrawl: ok,
     status: response.status,
-    hasNextData: true,
-    hasCollection: true,
-    articleCount,
-    collectionName,
+    insightsUrl: targetUrl,
+    finalUrl,
+    title,
+    loginPage,
+    articleCount: 0,
     message:
-      hasProtectedScope
-        ? `Access check passed. Found ${articleCount} article summaries in ${collectionName}.`
-        : `The access check found ${articleCount} article summaries, but expected at least ${expectedProtectedArticleCount}. This can happen when the Help Center returns limited public content instead of the protected collection.`
+      ok
+        ? "Access check passed. The Numerator Insights homepage loaded without login-page signals."
+        : loginPage
+          ? "Access check failed. The Numerator Insights homepage crawl returned a login or sign-in page."
+          : `Access check failed. Numerator Insights returned HTTP ${response.status}.`
   };
 }
 
@@ -279,8 +204,8 @@ async function requireLocalKnowledge(_req: express.Request, _res: express.Respon
       throw Object.assign(
         new Error(
           stats.contentReadyCount === 0
-            ? "Knowledge Crawler found article metadata, but no full article bodies. Sign in to Numerator Insights in this same browser window, then refresh from an authenticated Help Center session."
-            : "Knowledge Crawler is blocked until a local authenticated Help Center export exists. Sign in to Numerator Insights in this same browser window, then run npm run refresh locally."
+            ? "Knowledge Crawler found article metadata, but no full article bodies. Sign in to Numerator Insights, then refresh the Help Center index."
+            : "Knowledge Crawler is blocked until a usable local Help Center index exists. Sign in to Numerator Insights, then run npm run refresh locally."
         ),
         { statusCode: 403 }
       );
@@ -303,7 +228,7 @@ function normalizeSearchText(value: string): string {
 function makeSnippet(article: Article, query: string): string {
   const text = article.text || article.summary || article.markdown || "";
   if (!text.trim()) {
-    return article.summary || "No article body text was available in the exported help center content.";
+    return article.summary || "No article body text was available in the local help center index.";
   }
 
   const haystack = normalizeSearchText(text);
@@ -364,7 +289,7 @@ function csvEscape(value: string): string {
 
 function makeKnowledgeMarkdown(index: ArticlesIndex): string {
   const sections = index.articles.map((article) => {
-    const body = article.markdown || article.text || article.summary || "No article body text was exported.";
+    const body = article.markdown || article.text || article.summary || "No article body text was captured.";
     return [
       `# ${article.title}`,
       "",
@@ -413,29 +338,6 @@ function makeSourcesCsv(index: ArticlesIndex): string {
   return `${rows.join("\n")}\n`;
 }
 
-async function readExportsManifest(): Promise<ExportEntry[]> {
-  try {
-    const raw = await fs.readFile(exportsManifestPath, "utf8");
-    return JSON.parse(raw) as ExportEntry[];
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return [];
-    }
-    throw error;
-  }
-}
-
-async function writeExportsManifest(entries: ExportEntry[]) {
-  await fs.mkdir(exportsDir, { recursive: true });
-  await fs.writeFile(exportsManifestPath, `${JSON.stringify(entries, null, 2)}\n`);
-}
-
-async function writeKnowledgeArtifacts(targetDir: string, index: ArticlesIndex) {
-  await fs.writeFile(path.join(targetDir, "articles-index.json"), `${JSON.stringify(index, null, 2)}\n`);
-  await fs.writeFile(path.join(targetDir, "knowledge-base.md"), makeKnowledgeMarkdown(index));
-  await fs.writeFile(path.join(targetDir, "article-sources.csv"), makeSourcesCsv(index));
-}
-
 function indexFingerprint(index: ArticlesIndex): string {
   const stableArticles = [...index.articles]
     .sort((a, b) => a.url.localeCompare(b.url))
@@ -452,37 +354,6 @@ function indexFingerprint(index: ArticlesIndex): string {
   return createHash("sha256")
     .update(JSON.stringify({ collectionUrl: index.collectionUrl, articles: stableArticles }))
     .digest("hex");
-}
-
-async function createExportSnapshot(index: ArticlesIndex, label?: string): Promise<ExportEntry> {
-  const createdAt = new Date().toISOString();
-  const exportLabel = label?.trim() || `${index.collectionName} export`;
-  const id = `${createdAt.replace(/[:.]/g, "-")}-${slugify(exportLabel || index.collectionName)}`;
-  const targetDir = path.join(exportsDir, id);
-  const targetArticlesDir = path.join(targetDir, "articles");
-  await fs.mkdir(targetArticlesDir, { recursive: true });
-
-  for (const article of index.articles) {
-    await fs.writeFile(
-      path.join(targetArticlesDir, `${slugify(article.id || article.title)}.json`),
-      `${JSON.stringify(article, null, 2)}\n`
-    );
-  }
-  await writeKnowledgeArtifacts(targetDir, index);
-
-  const entry: ExportEntry = {
-    id,
-    label: exportLabel,
-    collectionName: index.collectionName,
-    collectionUrl: index.collectionUrl,
-    sourceAccess: index.sourceAccess ?? "local-json",
-    articleCount: index.count,
-    createdAt,
-    downloadUrl: `/api/exports/${id}.zip`
-  };
-  const entries = [entry, ...(await readExportsManifest()).filter((item) => item.id !== id)];
-  await writeExportsManifest(entries);
-  return entry;
 }
 
 async function runRefreshCommand(collectionUrl?: string): Promise<{ code: number | null; output: string }> {
@@ -541,17 +412,14 @@ app.get("/api/access-status", async (_req, res) => {
       collectionName: index.collectionName,
       articleCount: index.count,
       ...stats,
-      sourceAccess: index.sourceAccess ?? "local-json",
       message:
         !hasVerifiedAccess
-          ? "Retry the access check after signing in to Numerator Insights. Access expires after 30 minutes."
+          ? "Retry the Insights homepage crawl after signing in to Numerator Insights. Access expires after 30 minutes."
           : !hasUsableIndex
           ? stats.contentReadyCount === 0
-            ? "A local article index exists, but it only has metadata or summaries. Refresh from an authenticated Help Center session to export full article bodies."
+            ? "A local article index exists, but it only has metadata or summaries. Refresh the Help Center index to capture full article bodies."
             : "A local article index exists, but it does not contain usable articles. Sign in to Numerator Insights and run npm run refresh again."
-          : index.sourceAccess === "authenticated-browser"
-            ? `Authenticated browser export is loaded locally with ${stats.contentReadyCount} article bodies.`
-            : `Local article index is available with ${stats.contentReadyCount} article bodies.`
+          : `Local article index is available with ${stats.contentReadyCount} article bodies.`
     });
   } catch {
     res.json({
@@ -565,39 +433,31 @@ app.get("/api/access-status", async (_req, res) => {
       contentReadyCount: 0,
       missingContentCount: 0,
       message:
-        "No local article index found. Sign in to Numerator Insights / Insights Help Center in this same browser window, then run npm run refresh or export from the authenticated browser session."
+        "No local article index found. Sign in to Numerator Insights, then run npm run refresh."
     });
   }
 });
 
-app.get("/api/access-check", async (req, res) => {
-  const collectionUrl =
-    typeof req.query.collectionUrl === "string" && req.query.collectionUrl.trim()
-      ? req.query.collectionUrl.trim()
-      : defaultCollectionUrl;
-
+app.get("/api/access-check", async (_req, res) => {
   try {
-    const result = await testCollectionAccess(collectionUrl);
+    const result = await testInsightsAccess(insightsAccessUrl);
     setVerifiedAccess({ ok: result.ok, articleCount: result.articleCount, message: result.message });
     res.status(result.ok ? 200 : 403).json({
       ...result,
-      collectionUrl,
       accessExpiresAt: verifiedAccessExpiresAt(),
-      expectedProtectedArticleCount,
       testedAt: new Date().toISOString()
     });
   } catch (error) {
-    setVerifiedAccess({ ok: false, articleCount: 0, message: "Access check failed before collection metadata could be checked." });
+    setVerifiedAccess({ ok: false, articleCount: 0, message: "Access check failed before Numerator Insights could be checked." });
     res.status(502).json({
       ok: false,
       authorized: false,
       canCrawl: false,
-      collectionUrl,
+      insightsUrl: insightsAccessUrl,
       accessExpiresAt: "",
-      expectedProtectedArticleCount,
       testedAt: new Date().toISOString(),
       articleCount: 0,
-      message: `Access check failed before collection metadata could be checked: ${
+      message: `Access check failed before Numerator Insights could be checked: ${
         error instanceof Error ? error.message : String(error)
       }`
     });
@@ -620,7 +480,6 @@ app.get("/api/articles", async (_req, res, next) => {
       collectionName: index.collectionName,
       crawledAt: index.crawledAt,
       count: index.count,
-      sourceAccess: index.sourceAccess ?? "local-json",
       articles: index.articles.map(toMetadata)
     });
   } catch (error) {
@@ -641,50 +500,10 @@ app.get("/api/export.zip", async (_req, res, next) => {
   } catch (error) {
     next(
       Object.assign(
-        new Error("No saved article export is available yet. Refresh or export articles before downloading ZIP."),
+        new Error("No local article index is available yet. Refresh articles before downloading ZIP."),
         { statusCode: 503 }
       )
     );
-  }
-});
-
-app.get("/api/exports", async (_req, res, next) => {
-  try {
-    const entries = await readExportsManifest();
-    res.json({ count: entries.length, exports: entries });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post("/api/exports", async (req, res, next) => {
-  try {
-    const index = await readArticlesIndex();
-    const label =
-      typeof req.body?.label === "string" && req.body.label.trim()
-        ? req.body.label.trim()
-        : `${index.collectionName} export`;
-    const entry = await createExportSnapshot(index, label);
-    res.status(201).json(entry);
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.get("/api/exports/:id.zip", async (req, res, next) => {
-  try {
-    const entries = await readExportsManifest();
-    const entry = entries.find((item) => item.id === req.params.id);
-    if (!entry) {
-      throw Object.assign(new Error("Export snapshot was not found."), { statusCode: 404 });
-    }
-
-    const snapshotDir = path.join(exportsDir, entry.id);
-    await streamZip(res, `${entry.id}.zip`, (archive) => {
-      archive.directory(snapshotDir, "");
-    });
-  } catch (error) {
-    next(error);
   }
 });
 
@@ -748,31 +567,22 @@ app.post("/api/index-again", async (req, res, next) => {
     const changed =
       Boolean(ok && currentIndex) &&
       (!previousIndex || indexFingerprint(previousIndex) !== indexFingerprint(currentIndex as ArticlesIndex));
-    let snapshot: ExportEntry | null = null;
-
-    if (changed && currentIndex) {
-      snapshot = await createExportSnapshot(
-        currentIndex,
-        `${currentIndex.collectionName} - ${new Date().toISOString().slice(0, 10)}`
-      );
-    }
 
     const hasExistingIndex = Boolean(currentIndex || previousIndex);
     res.status(ok || hasExistingIndex ? 200 : 500).json({
       ok,
       changed,
-      snapshot,
       articleCount: currentIndex?.count ?? previousIndex?.count ?? 0,
-      downloadUrl: snapshot?.downloadUrl ?? "/api/export.zip",
+      downloadUrl: "/api/export.zip",
       startedAt,
       finishedAt: new Date().toISOString(),
       message: ok
         ? changed
-          ? "Changes detected. A new export snapshot was saved."
-          : "No changes detected. Download the existing knowledge package."
+          ? "Changes detected. Download the current knowledge package when ready."
+          : "No changes detected. Download the current knowledge package when ready."
         : hasExistingIndex
           ? "Indexing could not access the protected Help Center from the server. Existing knowledge package is unchanged and ready to download."
-          : "Indexing did not complete. No saved article index is available yet.",
+          : "Indexing did not complete. No local article index is available yet.",
       detail: result.output
     });
   } catch (error) {
@@ -804,18 +614,18 @@ app.post("/api/refresh", async (req, res, next) => {
     }
 
     const ok = result.code === 0;
-    const preservedExistingExport = !ok && articleCount > 0;
-    res.status(ok || preservedExistingExport ? 200 : 500).json({
+    const preservedExistingIndex = !ok && articleCount > 0;
+    res.status(ok || preservedExistingIndex ? 200 : 500).json({
       ok,
-      preservedExistingExport,
+      preservedExistingIndex,
       startedAt,
       finishedAt: new Date().toISOString(),
       articleCount,
       message: ok
-        ? "Refresh completed and saved the local article index."
-        : preservedExistingExport
-          ? "Server refresh could not access the protected help center. Existing authenticated export is still loaded."
-          : "Refresh did not complete. No saved article index is available yet.",
+        ? "Refresh completed and updated the local article index."
+        : preservedExistingIndex
+          ? "Server refresh could not access the protected help center. Existing local index is still loaded."
+          : "Refresh did not complete. No local article index is available yet.",
       detail: result.output
     });
   } catch (error) {

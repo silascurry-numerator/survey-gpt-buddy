@@ -60,23 +60,6 @@ button {
   line-height: 1.6;
 }
 
-.blocked-card .precaution-copy {
-  border-left: 3px solid #007178;
-  background: #f3faf9;
-  margin: 18px 0 8px;
-  padding: 12px 14px;
-  color: #20363a;
-}
-
-.blocked-heading {
-  display: inline-flex;
-  gap: 8px;
-  align-items: center;
-  margin-top: 22px;
-  color: #8a2d25;
-  font-weight: 900;
-}
-
 .blocked-actions {
   display: grid;
   grid-template-columns: 1fr;
@@ -87,35 +70,6 @@ button {
 .blocked-actions .primary-action,
 .blocked-actions .secondary-action {
   width: 100%;
-}
-
-.blocked-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 22px;
-}
-
-.blocked-steps article {
-  border: 1px solid #d6e4e2;
-  border-radius: 8px;
-  background: #f7fbfa;
-  padding: 16px;
-}
-
-.blocked-steps strong,
-.blocked-steps span {
-  display: block;
-}
-
-.blocked-steps strong {
-  color: #004a52;
-}
-
-.blocked-steps span {
-  margin-top: 8px;
-  color: #53686c;
-  line-height: 1.45;
 }
 
 .hero {
@@ -301,7 +255,9 @@ button {
   text-decoration: none;
 }
 
+.search-row input:disabled,
 .search-row button:disabled,
+.query-shortcuts button:disabled,
 .secondary-action:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -462,9 +418,8 @@ button {
 
 .workflow-card,
 .control-card,
-.library-section,
 .search-validation,
-.export-card {
+.result-card {
   background: #ffffff;
   border: 1px solid #dce5e4;
   border-radius: 8px;
@@ -517,7 +472,6 @@ button {
 }
 
 .control-card,
-.library-section,
 .search-validation {
   padding: 24px;
 }
@@ -756,13 +710,13 @@ button {
 }
 
 .training-actions button:hover,
-.query-shortcuts button:hover,
+.query-shortcuts button:not(:disabled):hover,
 .secondary-action:hover {
   background: #dcefed;
 }
 
 .primary-action:hover,
-.search-row button:hover {
+.search-row button:not(:disabled):hover {
   background: #00616a;
 }
 
@@ -770,7 +724,6 @@ button {
   margin-top: 26px;
 }
 
-.library-section,
 .search-validation {
   margin-top: 24px;
 }
@@ -791,40 +744,6 @@ button {
 .results-list {
   display: grid;
   gap: 14px;
-}
-
-.export-list {
-  display: grid;
-  gap: 12px;
-}
-
-.export-card {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: center;
-  padding: 18px;
-  box-shadow: none;
-}
-
-.export-card strong,
-.export-card span,
-.export-card small {
-  display: block;
-}
-
-.export-card strong {
-  color: #004a52;
-}
-
-.export-card span {
-  margin-top: 5px;
-  color: #40585c;
-}
-
-.export-card small {
-  margin-top: 5px;
-  color: #6d7e81;
 }
 
 .result-card {
@@ -942,7 +861,6 @@ footer {
   .workflow-grid,
   .control-grid,
   .scope-options,
-  .blocked-steps,
   .current-index-row,
   .current-index-stats,
   .permission-card,
@@ -958,7 +876,6 @@ footer {
   .training-section,
   .source-status,
   .results-heading,
-  .export-card,
   .result-card-header {
     align-items: stretch;
     flex-direction: column;

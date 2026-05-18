@@ -1,8 +1,8 @@
 # Knowledge Crawler
 
-Internal MVP for crawling scoped Insights Help Center content and exporting source-linked knowledge packages for Custom GPT setup.
+Internal MVP for crawling scoped Insights Help Center content and downloading source-linked knowledge packages for Custom GPT setup.
 
-See [Knowledge Crawler Workflow](docs/knowledge-crawler-workflow.md) for Mermaid diagrams covering the use case, access flow, indexing flow, exports, and current limits.
+See [Knowledge Crawler Workflow](docs/knowledge-crawler-workflow.md) for Mermaid diagrams covering the use case, access flow, indexing flow, ZIP downloads, and current limits.
 
 ## Stack
 
@@ -22,9 +22,9 @@ npm run dev
 
 The React app runs through Vite and proxies `/api` requests to Express on port `3001`.
 
-Protected Insights Help Center pages require a successful access check before the dashboard and API data routes unlock. As a precaution, the check must find the protected Verified Voices collection, not just a limited public response; by default it expects at least 34 article summaries. The access pass expires after 30 minutes.
+Protected local content requires a successful access check before the dashboard and API data routes unlock. As a precaution, the check crawls `https://insights.numerator.com/dashboard/homepage` and fails closed if the fetched page looks like a login, sign-in, SSO, or auth screen. The access pass expires after 30 minutes.
 
-Before refreshing protected content, sign in at `https://insights.numerator.com/` in the same browser window and confirm the target Help Center collection opens normally. The app does not store Numerator credentials or browser session data. If server-side fetches cannot inherit the browser session, provide a temporary local `HELP_CENTER_COOKIE` environment variable for the current shell only; do not commit cookies or credentials.
+Before refreshing protected content, sign in at `https://insights.numerator.com/dashboard/homepage` and confirm the dashboard opens normally. The app does not store Numerator credentials or browser session data.
 
 ## Commands
 
@@ -44,19 +44,19 @@ It expects the collection at:
 
 `props.pageProps.collection`
 
-Generated article files are saved under `data/articles`, and the combined index is saved at `data/articles-index.json`. These generated JSON files are ignored by git so local crawls do not commit exported help center content.
+Generated article files are written under `data/articles`, and the combined index is written at `data/articles-index.json`. These generated JSON files are ignored by git so local crawls do not commit exported help center content.
 
-For protected collections, a plain server-side fetch may not inherit the browser login state. In that case, use an authenticated browser/session export or copied cookies only as permitted for internal use, then save the exported content locally under `data/articles`. The React app searches the local exported content.
+For protected collections, the React app searches the current local index only after the Numerator Insights homepage access crawl passes.
 
 ## API
 
 - `GET /api/health` returns `{ "ok": true }`.
 - `GET /api/access-status` reports whether the protected access pass and local article index are available.
-- `GET /api/access-check?collectionUrl=...` performs the protected collection access check for `script#__NEXT_DATA__` and `props.pageProps.collection` without saving files.
+- `GET /api/access-check` crawls the Numerator Insights homepage and rejects login-like responses without saving files.
 - `GET /api/articles` returns article metadata from the local index.
 - `GET /api/search?q=launch` returns keyword search matches.
-- `POST /api/refresh` runs the fetch-based crawler and preserves existing exports if the protected collection blocks server-side access.
-- `GET /api/export.zip` downloads the saved article JSON files and combined index.
+- `POST /api/refresh` runs the fetch-based crawler and preserves the current local index if the protected collection blocks server-side access.
+- `GET /api/export.zip` generates an on-demand ZIP from the current local article JSON files and combined index.
 
 If `data/articles-index.json` is missing, run:
 
