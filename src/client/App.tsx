@@ -478,8 +478,8 @@ function App() {
               <span>Open the Verified Voices collection and make sure article content loads instead of a permissions page.</span>
             </article>
             <article>
-              <strong>3. Refresh local data</strong>
-              <span>Run npm run refresh locally, then reload this page. No credentials are committed or stored by the app.</span>
+              <strong>3. Retry access check</strong>
+              <span>Return here and click Retry access check to unlock the dashboard.</span>
             </article>
           </div>
           <div className="error-state compact">
