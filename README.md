@@ -2,6 +2,8 @@
 
 Internal MVP for crawling scoped Insights Help Center content and exporting source-linked knowledge packages for Custom GPT setup.
 
+See [Knowledge Crawler Workflow](docs/knowledge-crawler-workflow.md) for Mermaid diagrams covering the use case, access flow, indexing flow, exports, and current limits.
+
 ## Stack
 
 - React, Vite, TypeScript
