@@ -1,65 +1,148 @@
-# Knowledge Crawler
+# Help Center Crawler
 
-Internal MVP for crawling scoped Insights Help Center content and downloading source-linked knowledge packages for Custom GPT setup.
+Chrome extension MVP for exporting authorized Help Center collections into ZIP indexes.
 
-See [Knowledge Crawler Workflow](docs/knowledge-crawler-workflow.md) for Mermaid diagrams covering the use case, access flow, indexing flow, ZIP downloads, and current limits.
+The extension runs in the user's Chrome session. It does not collect credentials, does not ask for pasted cookies, does not store browser session data, and does not send exported help content to a backend.
 
-## Stack
+## What It Does
 
-- React, Vite, TypeScript
-- Node.js, Express, TypeScript
-- Cheerio and Turndown crawler
-- Local JSON article storage
-- Keyword search only; no database and no embeddings yet
+Help Center Crawler creates a downloadable ZIP index from Help Center articles that the signed-in user can already access in Chrome. The ZIP includes article metadata, source links, extracted article text, markdown, and warnings for anything that could not be indexed.
 
-## Setup
+## How It Works
+
+1. The user signs into the authorized Help Center source in Chrome.
+2. The user chooses `Entire Help Center` or one Help Center section in the extension popup.
+3. The extension uses the current Chrome browser session to read collection and article pages.
+4. It prefers structured `script#__NEXT_DATA__` page data and falls back to visible page content when needed.
+5. It packages the completed index into one local ZIP download.
+
+## Why This Approach Is Useful
+
+- No API service is required.
+- No external crawler or hosted backend needs access to protected content.
+- No database or persistent article storage is used by the app.
+- No cookies, credentials, or browser session data are exported.
+- Content stays local until the user chooses what to do with the downloaded ZIP.
+
+## Build
 
 ```bash
 npm install
-npm run refresh
-npm run dev
+npm run extension:build
 ```
 
-The React app runs through Vite and proxies `/api` requests to Express on port `3001`.
+The extension build is written to `extension/dist`.
 
-Protected local content requires a successful access check before the dashboard and API data routes unlock. As a precaution, the check crawls `https://insights.numerator.com/dashboard/homepage` and fails closed if the fetched page looks like a login, sign-in, SSO, or auth screen. The access pass expires after 30 minutes.
+## Install And Use In Chrome
 
-Before refreshing protected content, sign in at `https://insights.numerator.com/dashboard/homepage` and confirm the dashboard opens normally. The app does not store Numerator credentials or browser session data.
-
-## Commands
-
-- `npm run refresh` crawls the Insights Help Center collection using `script#__NEXT_DATA__`.
-- `npm run server` starts the Express API on `PORT` or `3001`.
-- `npm run client` starts the Vite client.
-- `npm run dev` starts both the API and client.
-- `npm run build` builds the React client into `dist`.
-
-## Data
-
-The crawler reads collection metadata from:
-
-`https://help.numerator.com/en/collections/3625626-verified-voices-survey`
-
-It expects the collection at:
-
-`props.pageProps.collection`
-
-Generated article files are written under `data/articles`, and the combined index is written at `data/articles-index.json`. These generated JSON files are ignored by git so local crawls do not commit exported help center content.
-
-For protected collections, the React app searches the current local index only after the Numerator Insights homepage access crawl passes.
-
-## API
-
-- `GET /api/health` returns `{ "ok": true }`.
-- `GET /api/access-status` reports whether the protected access pass and local article index are available.
-- `GET /api/access-check` crawls the Numerator Insights homepage and rejects login-like responses without saving files.
-- `GET /api/articles` returns article metadata from the local index.
-- `GET /api/search?q=launch` returns keyword search matches.
-- `POST /api/refresh` runs the fetch-based crawler and preserves the current local index if the protected collection blocks server-side access.
-- `GET /api/export.zip` generates an on-demand ZIP from the current local article JSON files and combined index.
-
-If `data/articles-index.json` is missing, run:
+1. Build the extension from this project folder:
 
 ```bash
-npm run refresh
+npm install
+npm run extension:build
 ```
+
+2. Open Chrome.
+3. Go to:
+
+```text
+chrome://extensions
+```
+
+4. Turn on **Developer mode** in the top-right corner.
+5. Click **Load unpacked**.
+6. Select this folder:
+
+```text
+/Users/silascurry/Documents/GitHub/survey-gpt-buddy/extension/dist
+```
+
+Do not select the repo root or the `extension` source folder. Chrome needs the built `extension/dist` folder because that is where `manifest.json` is generated.
+
+7. Confirm **Help Center Crawler** appears in the Chrome extensions list.
+8. Pin the extension from the Chrome extensions menu if you want it visible in the toolbar.
+9. In the same Chrome window, sign into the authorized Numerator/help source normally.
+10. Open:
+
+```text
+https://help.numerator.com/en/
+```
+
+11. Click the **Help Center Crawler** extension icon.
+12. Choose a scope:
+
+- `Entire Help Center`
+- Or one specific Help Center section, such as `Verified Voices (Survey)`
+
+13. Click **Start Crawler**.
+14. The current tab will move to the selected Help Center page and show crawler progress on-screen.
+15. Wait for the crawl to finish.
+16. Chrome will download one ZIP file:
+
+```text
+help-center-index-YYYY-MM-DD.zip
+```
+
+If Chrome says the manifest is missing, the wrong folder was selected. Load unpacked must point at `extension/dist`, because that folder contains `manifest.json`, `background.js`, `contentScript.js`, and `popup.html`.
+
+## Crawler Modes
+
+Scope can be set in the popup. Supported targets:
+
+- Verified Voices (Survey)
+- What's New
+- Getting Started
+- Education & Trainings
+- Definitions and Methodology
+- My Workspace
+- Reports: People Module
+- Reports: Shopper Module
+- Reports: Brand Module
+- Reports: New Item Module
+- Reports: Retailer Module
+- Reports: Promo Module
+- Reports: Portfolio Module
+- Reports: Tools Module
+- AskWhy
+- Canada Resources
+- Retailer Reporting Resources
+- Reports: TruView
+- Narratives
+
+The default mode is fast mode:
+
+- Fetches article pages in the background with `credentials: "include"`.
+- Crawls several articles at once.
+- Does not open article tabs.
+- Downloads one ZIP only after the full index is complete.
+- Adds failed article fetches to `warnings.json`.
+
+If background fetch cannot read an article, the crawler automatically falls back to one inactive tab at a time, extracts the article, closes the tab, and continues.
+
+## ZIP Contents
+
+- `articles-index.json`
+- `metadata.json`
+- `articles/{article-id-or-slug}.json`
+- `warnings.json` when extraction warnings exist
+
+## How It Works
+
+1. You sign into the authorized Numerator/help source in Chrome.
+2. You select a Help Center collection in the extension.
+3. The extension reads the collection page you already have access to.
+4. It prefers `script#__NEXT_DATA__` metadata and falls back to visible article links when needed.
+5. It indexes each detected article with background fetch first.
+6. It packages the index into a ZIP and downloads it locally once.
+
+## Privacy
+
+- No cookies are saved or exported.
+- No credentials are requested or stored.
+- Article content is not sent to an external API.
+- The extension only indexes pages the user is already authorized to access in Chrome.
+- Exported ZIP files are ignored by git.
+
+## Scope
+
+This is extension-only. There is no Express backend, no Vercel crawler, no database, and no embedded search app in this MVP.

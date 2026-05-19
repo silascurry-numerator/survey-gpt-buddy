@@ -1,37 +1,26 @@
 {
-  "name": "knowledge-crawler",
+  "name": "help-center-crawler",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently \"tsx src/server.ts\" \"vite --host 0.0.0.0\"",
-    "server": "tsx src/server.ts",
-    "client": "vite --host 0.0.0.0",
-    "start": "tsx src/server.ts",
-    "refresh": "tsx scripts/refresh-help-center.ts",
-    "build": "vite build"
+    "dev": "npm run extension:dev",
+    "extension:dev": "vite --config extension/vite.config.ts",
+    "extension:build": "vite build --config extension/vite.config.ts",
+    "build": "npm run extension:build"
   },
   "dependencies": {
+    "@types/chrome": "^0.1.42",
     "@vitejs/plugin-react": "latest",
-    "archiver": "^8.0.0",
-    "cheerio": "latest",
-    "concurrently": "latest",
-    "dotenv": "latest",
-    "express": "latest",
-    "lucide-react": "^1.16.0",
+    "jszip": "^3.10.1",
     "react": "latest",
     "react-dom": "latest",
-    "tsx": "latest",
-    "turndown": "latest",
     "typescript": "latest",
     "vite": "latest"
   },
   "devDependencies": {
-    "@types/archiver": "^7.0.0",
-    "@types/express": "latest",
     "@types/node": "latest",
     "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "@types/turndown": "latest"
+    "@types/react-dom": "latest"
   }
 }
